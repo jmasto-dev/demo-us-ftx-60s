@@ -1,0 +1,10 @@
+# Credits — FTX: How $32 Billion Vanished in 8 Days (60s US Hybrid Demo)
+
+## Fonts
+- Barlow Condensed, Google Fonts — SIL Open Font License 1.1 (OFL)
+- IBM Plex Mono, Google Fonts — SIL Open Font License 1.1 (OFL)
+- Newsreader, Google Fonts — SIL Open Font License 1.1 (OFL)
+
+## Voice & Audio
+- Microsoft edge-tts (`en-US-AndrewNeural`)
+- Procedural cinematic foley & tension pulse (`core/audio/sfx.py`)

@@ -1,0 +1,464 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>FTX — How $32 Billion Vanished in 8 Days</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<style>
+  html, body { margin: 0; background: #0f1115; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script type="module">
+import { clamp, lerp, ss, mulberry } from '/core/lib.js';
+
+const step01 = (a, b, x) => ss((x - a) / (b - a));
+const W = 1920, H = 1080;
+window.DUR = 60.0;
+
+const canvas = document.getElementById('c');
+const g = canvas.getContext('2d');
+await document.fonts.ready;
+
+const COL = {
+  bg: '#0f1115',
+  panel: '#171a21',
+  paper: '#ede6d6',
+  ink: '#141518',
+  white: '#f4f1ea',
+  muted: '#8c92a0',
+  red: '#d93829',
+  amber: '#e5a93c',
+  cyan: '#3aa6b9',
+};
+
+const F = {
+  disp: (px) => `800 ${px}px "Barlow Condensed", sans-serif`,
+  sans: (px) => `600 ${px}px "Barlow Condensed", sans-serif`,
+  mono: (px) => `600 ${px}px "IBM Plex Mono", monospace`,
+  serif: (px) => `700 ${px}px "Newsreader", serif`,
+  serifIt: (px) => `italic 500 ${px}px "Newsreader", serif`,
+};
+
+// Shared background: investigation grid + subtle halftone/vignette
+function drawBg(t, alertLevel = 0) {
+  g.fillStyle = COL.bg;
+  g.fillRect(0, 0, W, H);
+  if (alertLevel > 0) {
+    g.fillStyle = `rgba(217, 56, 41, ${alertLevel * 0.14})`;
+    g.fillRect(0, 0, W, H);
+  }
+  // Subtle grid
+  g.strokeStyle = 'rgba(255,255,255,0.035)';
+  g.lineWidth = 1;
+  for (let x = 0; x < W; x += 60) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+  for (let y = 0; y < H; y += 60) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  // Vignette
+  const gr = g.createRadialGradient(W/2, H/2, 260, W/2, H/2, 1100);
+  gr.addColorStop(0, 'rgba(0,0,0,0)');
+  gr.addColorStop(1, 'rgba(0,0,0,0.65)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, W, H);
+}
+
+// Halftone dots overlay inside a rect
+function halftone(x, y, w, h, step = 12, col = 'rgba(20,21,24,0.14)') {
+  g.fillStyle = col;
+  for (let yy = y; yy < y + h; yy += step) {
+    for (let xx = x; xx < x + w; xx += step) {
+      g.beginPath(); g.arc(xx, yy, 2.1, 0, 7); g.fill();
+    }
+  }
+}
+
+// Paper dossier card
+function dossierCard(x, y, w, h, rot = 0, header = 'EVIDENCE FILE') {
+  g.save();
+  g.translate(x + w/2, y + h/2);
+  g.rotate(rot);
+  g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = 40; g.shadowOffsetY = 18;
+  g.fillStyle = COL.paper;
+  g.fillRect(-w/2, -h/2, w, h);
+  g.shadowColor = 'transparent';
+  halftone(-w/2, -h/2, w, h, 16, 'rgba(20,21,24,0.06)');
+  g.fillStyle = COL.ink;
+  g.fillRect(-w/2, -h/2, w, 54);
+  g.fillStyle = COL.paper;
+  g.font = F.mono(20);
+  g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillText(header, -w/2 + 28, -h/2 + 27);
+  g.restore();
+}
+
+// Red rubber stamp
+function stamp(text, cx, cy, rot, p) {
+  if (p <= 0) return;
+  const sc = lerp(1.6, 1.0, p);
+  g.save();
+  g.translate(cx, cy); g.rotate(rot); g.scale(sc, sc);
+  g.globalAlpha = Math.min(1, p * 2.2);
+  g.strokeStyle = COL.red; g.lineWidth = 8;
+  g.font = F.disp(86);
+  const tw = g.measureText(text).width + 64;
+  g.strokeRect(-tw/2, -56, tw, 112);
+  g.lineWidth = 3;
+  g.strokeRect(-tw/2 + 10, -46, tw - 20, 92);
+  g.fillStyle = COL.red;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 0, 4);
+  g.restore();
+}
+
+// Highlighted text bar
+function highlight(x, y, w, h, p, col = COL.amber) {
+  if (p <= 0) return;
+  g.save();
+  g.fillStyle = col;
+  g.globalAlpha = 0.38;
+  g.fillRect(x, y, w * p, h);
+  g.restore();
+}
+
+// ---------------------------------------------------------------- Sound / cue events
+window.EV = [
+  { t: 0.2,  type: 'sub_drop' },
+  { t: 3.0,  type: 'paper_snap' },
+  { t: 6.0,  type: 'tick' },
+  { t: 9.0,  type: 'riser_tick' },
+  { t: 12.0, type: 'pop' },
+  { t: 15.0, type: 'stamp' },
+  { t: 18.0, type: 'flow' },
+  { t: 21.0, type: 'tick' },
+  { t: 24.0, type: 'paper_snap' },
+  { t: 27.0, type: 'alarm' },
+  { t: 30.0, type: 'crash' },
+  { t: 33.0, type: 'tick' },
+  { t: 36.0, type: 'alarm' },
+  { t: 39.0, type: 'sub_drop' },
+  { t: 42.0, type: 'stamp' },
+  { t: 45.0, type: 'tick' },
+  { t: 48.0, type: 'stamp' },
+  { t: 51.5, type: 'sub_drop' },
+  { t: 55.0, type: 'slash' },
+];
+
+// ---------------------------------------------------------------- Render(t) — 20 fast beats
+window.render = (t) => {
+  t = clamp(t, 0, 60.0);
+
+  // Subtle camera push/shake per scene
+  const beatIdx = Math.floor(t / 3.0);
+  const localT = t - beatIdx * 3.0;
+  const zoom = 1.0 + (localT / 3.0) * 0.04;
+  const shake = (t >= 15.0 && t < 15.3) || (t >= 30.0 && t < 30.4) || (t >= 42.0 && t < 42.3)
+    ? Math.sin(t * 95) * 8 : 0;
+
+  const isAlert = (t >= 27.0 && t < 39.0) ? 0.6 : 0;
+  drawBg(t, isAlert);
+
+  g.save();
+  g.translate(W/2 + shake, H/2 + shake * 0.5);
+  g.scale(zoom, zoom);
+  g.translate(-W/2, -H/2);
+
+  // 1. 0..3s: $32B -> $0 in 8 DAYS
+  if (t < 3.0) {
+    const p = step01(0.4, 2.2, t);
+    const val = Math.round(lerp(32, 0, Math.pow(p, 1.8)));
+    g.textAlign = 'center';
+    g.font = F.mono(26); g.fillStyle = COL.amber;
+    g.fillText('NOVEMBER 2022 · FTX TRADING LTD.', W/2, 280);
+    g.font = F.disp(240); g.fillStyle = p > 0.7 ? COL.red : COL.white;
+    g.fillText(val > 0 ? `$${val},000,000,000` : '$0', W/2, 520);
+    g.font = F.sans(58); g.fillStyle = COL.muted;
+    g.fillText('WIPED OUT IN 8 DAYS', W/2, 650);
+  }
+  // 2. 3..6s: Press clipping + amber highlight
+  else if (t < 6.0) {
+    const p = step01(3.3, 5.0, t);
+    dossierCard(360, 180, 1200, 720, -0.015, 'FINANCIAL PRESS · 2021–2022');
+    g.save();
+    g.translate(W/2, H/2); g.rotate(-0.015);
+    g.fillStyle = COL.ink; g.textAlign = 'left';
+    g.font = F.mono(22); g.fillText('COVER PROFILE // SILICON VALLEY & WALL STREET', -520, -210);
+    highlight(-525, -135, 920, 90, p, COL.amber);
+    g.font = F.serif(74); g.fillText('“The Next Warren Buffett?”', -520, -68);
+    g.font = F.serifIt(36); g.fillStyle = '#3a3c42';
+    g.fillText('A 30-year-old billionaire who convinced top venture funds', -520, 45);
+    g.fillText('that FTX was the safest fortress in crypto.', -520, 98);
+    g.restore();
+  }
+  // 3. 6..9s: Nassau Bahamas HQ Dossier
+  else if (t < 9.0) {
+    const p = step01(6.1, 7.8, t);
+    g.strokeStyle = 'rgba(58, 166, 185, 0.35)'; g.lineWidth = 2;
+    for (const r of [120, 240, 360]) { g.beginPath(); g.arc(W/2, H/2, r * p, 0, 7); g.stroke(); }
+    g.fillStyle = COL.amber; g.beginPath(); g.arc(W/2, H/2, 14, 0, 7); g.fill();
+    g.textAlign = 'center';
+    g.font = F.mono(28); g.fillStyle = COL.cyan;
+    g.fillText('25.0443° N, 77.3504° W', W/2, 320);
+    g.font = F.disp(116); g.fillStyle = COL.white;
+    g.fillText('NASSAU, BAHAMAS', W/2, 440);
+    g.font = F.mono(26); g.fillStyle = COL.muted;
+    g.fillText('OFFSHORE HQ · MINIMAL OVERSIGHT · $32B VALUATION', W/2, 660);
+  }
+  // 4. 9..12s: Valuation bar surge 2019 -> 2022
+  else if (t < 12.0) {
+    const bars = [
+      { yr: '2019', val: '$1.2B', h: 60, col: COL.cyan, d: 9.1 },
+      { yr: '2021', val: '$18B',  h: 310, col: COL.cyan, d: 9.7 },
+      { yr: 'JAN 2022', val: '$32B', h: 520, col: COL.amber, d: 10.3 },
+    ];
+    g.font = F.mono(24); g.fillStyle = COL.muted; g.textAlign = 'left';
+    g.fillText('FTX PRIVATE VALUATION (USD)', 280, 170);
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i], u = step01(b.d, b.d + 0.7, t);
+      const bx = 380 + i * 440, by = 840 - b.h * u;
+      g.fillStyle = b.col; g.fillRect(bx, by, 220, b.h * u);
+      g.textAlign = 'center';
+      g.font = F.disp(64); g.fillStyle = COL.white;
+      if (u > 0.2) g.fillText(b.val, bx + 110, by - 24);
+      g.font = F.mono(26); g.fillStyle = COL.muted;
+      g.fillText(b.yr, bx + 110, 885);
+    }
+  }
+  // 5. 12..15s: Sponsor badges grid
+  else if (t < 15.0) {
+    const items = ['SUPER BOWL LVI', 'MIAMI HEAT ARENA', 'SEQUOIA CAPITAL', 'TOM BRADY & CURRY'];
+    g.textAlign = 'center'; g.font = F.mono(24); g.fillStyle = COL.amber;
+    g.fillText('THE TRUST MACHINE · $1B+ IN MARKETING', W/2, 200);
+    for (let i = 0; i < 4; i++) {
+      const on = step01(12.1 + i * 0.45, 12.4 + i * 0.45, t);
+      const col = i % 2, row = Math.floor(i / 2);
+      const x = 320 + col * 680, y = 300 + row * 280;
+      g.fillStyle = on > 0.5 ? COL.panel : 'rgba(23,26,33,0.3)';
+      g.strokeStyle = on > 0.5 ? COL.amber : 'rgba(255,255,255,0.1)';
+      g.lineWidth = 3;
+      g.fillRect(x, y, 600, 200); g.strokeRect(x, y, 600, 200);
+      g.font = F.disp(56); g.fillStyle = on > 0.5 ? COL.white : COL.muted;
+      g.fillText(items[i], x + 300, y + 118);
+    }
+  }
+  // 6. 15..18s: Classified file + THE SECRET stamp
+  else if (t < 18.0) {
+    dossierCard(410, 210, 1100, 660, 0.012, 'INTERNAL LEDGER // CONFIDENTIAL');
+    g.fillStyle = COL.ink; g.textAlign = 'center';
+    g.font = F.serif(52); g.fillText('Where did customer deposits go?', W/2, 430);
+    stamp('THE SECRET', W/2, 580, -0.14, step01(15.1, 15.6, t));
+  }
+  // 7. 18..21s: Financial Flow Diagram (Customers -> $8B -> Alameda)
+  else if (t < 21.0) {
+    const p = step01(18.2, 20.0, t);
+    const box = (x, y, title, sub, col) => {
+      g.fillStyle = COL.panel; g.strokeStyle = col; g.lineWidth = 4;
+      g.fillRect(x, y, 440, 220); g.strokeRect(x, y, 440, 220);
+      g.textAlign = 'center';
+      g.font = F.disp(54); g.fillStyle = COL.white; g.fillText(title, x + 220, y + 100);
+      g.font = F.mono(22); g.fillStyle = col; g.fillText(sub, x + 220, y + 155);
+    };
+    box(180, 430, 'FTX CUSTOMERS', 'DEPOSITS & SAVINGS', COL.cyan);
+    box(1300, 430, 'ALAMEDA RESEARCH', 'SISTER HEDGE FUND', COL.red);
+    // Animated red flow arrow
+    const ax0 = 640, ax1 = lerp(640, 1280, p);
+    g.strokeStyle = COL.red; g.lineWidth = 8; g.setLineDash([18, 12]);
+    g.beginPath(); g.moveTo(ax0, 540); g.lineTo(ax1, 540); g.stroke();
+    g.setLineDash([]);
+    g.textAlign = 'center'; g.font = F.disp(76); g.fillStyle = COL.red;
+    if (p > 0.3) g.fillText('$8,000,000,000', W/2, 480);
+  }
+  // 8. 21..24s: FTT Infinite Money Loop
+  else if (t < 24.0) {
+    const p = step01(21.1, 23.2, t);
+    g.textAlign = 'center'; g.font = F.mono(26); g.fillStyle = COL.amber;
+    g.fillText('THE COLLATERAL LOOP', W/2, 180);
+    g.strokeStyle = COL.amber; g.lineWidth = 6;
+    g.beginPath(); g.arc(W/2, 560, 240, -Math.PI/2, -Math.PI/2 + Math.PI * 2 * p); g.stroke();
+    g.font = F.disp(64); g.fillStyle = COL.white;
+    g.fillText('1. PRINT FTT', W/2, 280);
+    if (p > 0.35) g.fillText('2. PLEDGE AS COLLATERAL', W/2 + 430, 575);
+    if (p > 0.7) g.fillText('3. BORROW REAL USD', W/2, 875);
+  }
+  // 9. 24..27s: CoinDesk Leaked Balance Sheet
+  else if (t < 27.0) {
+    const p = step01(24.3, 25.8, t);
+    dossierCard(360, 180, 1200, 720, -0.01, 'COINDESK LEAK // NOV 2, 2022');
+    g.fillStyle = COL.ink; g.textAlign = 'left';
+    g.font = F.mono(30); g.fillText('ALAMEDA RESEARCH BALANCE SHEET', 440, 330);
+    g.fillText('TOTAL ASSETS:           $14.6 BILLION', 440, 420);
+    highlight(430, 465, 920, 68, p, COL.red);
+    g.fillStyle = COL.red;
+    g.fillText('UNLOCKED FTT TOKENS:    $3.66 BILLION', 440, 510);
+    g.fillText('FTT COLLATERAL:         $2.16 BILLION', 440, 575);
+    g.fillStyle = COL.ink; g.font = F.serifIt(34);
+    g.fillText('Built mostly on a token FTX itself invented.', 440, 720);
+  }
+  // 10. 27..30s: Binance Liquidation Alert
+  else if (t < 30.0) {
+    const p = step01(27.1, 28.4, t);
+    g.strokeStyle = COL.red; g.lineWidth = 6;
+    g.strokeRect(260, 260, 1400, 560);
+    g.textAlign = 'center';
+    g.font = F.mono(28); g.fillStyle = COL.red;
+    g.fillText('NOV 6, 2022 · BINANCE CEO', W/2, 340);
+    g.font = F.disp(96); g.fillStyle = COL.white;
+    g.fillText('“LIQUIDATING ALL FTT”', W/2, 510);
+    g.font = F.mono(34); g.fillStyle = COL.amber;
+    if (p > 0.4) g.fillText('~$500M+ DUMP TRIGGERED', W/2, 650);
+  }
+  // 11. 30..33s: FTT Price Crash ($22 -> $2)
+  else if (t < 33.0) {
+    const p = step01(30.1, 32.0, t);
+    g.textAlign = 'left'; g.font = F.mono(26); g.fillStyle = COL.red;
+    g.fillText('FTT / USD · 48 HOURS', 260, 200);
+    g.strokeStyle = COL.red; g.lineWidth = 8;
+    const pts = [[280, 310], [650, 325], [900, 340], [1150, 780], [1580, 820]];
+    g.beginPath();
+    const maxI = Math.floor(p * (pts.length - 1));
+    g.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i <= maxI; i++) g.lineTo(pts[i][0], pts[i][1]);
+    if (maxI < pts.length - 1) {
+      const f = p * (pts.length - 1) - maxI;
+      g.lineTo(lerp(pts[maxI][0], pts[maxI+1][0], f), lerp(pts[maxI][1], pts[maxI+1][1], f));
+    }
+    g.stroke();
+    g.font = F.disp(140); g.fillStyle = COL.red; g.textAlign = 'right';
+    g.fillText('-90%', 1620, 420);
+    g.font = F.mono(32); g.fillStyle = COL.white;
+    g.fillText('$22.00 → $2.10', 1620, 490);
+  }
+  // 12. 33..36s: $6B Bank Run Liquidity Gauge
+  else if (t < 36.0) {
+    const p = step01(33.2, 35.4, t);
+    const liq = Math.max(0, Math.round((1 - p) * 100));
+    g.textAlign = 'center';
+    g.font = F.disp(150); g.fillStyle = COL.amber;
+    g.fillText('$6,000,000,000', W/2, 390);
+    g.font = F.mono(30); g.fillStyle = COL.white;
+    g.fillText('WITHDRAWAL REQUESTS IN 72 HOURS', W/2, 465);
+    g.fillStyle = COL.panel; g.fillRect(360, 560, 1200, 90);
+    g.fillStyle = liq > 25 ? COL.cyan : COL.red;
+    g.fillRect(360, 560, 1200 * (liq / 100), 90);
+    g.font = F.mono(28); g.fillStyle = COL.white;
+    g.fillText(`AVAILABLE LIQUIDITY: ${liq}%`, W/2, 710);
+  }
+  // 13. 36..39s: WITHDRAWALS PAUSED
+  else if (t < 39.0) {
+    g.fillStyle = COL.red;
+    g.fillRect(260, 360, 1400, 340);
+    g.textAlign = 'center';
+    g.font = F.disp(128); g.fillStyle = COL.white;
+    g.fillText('WITHDRAWALS PAUSED', W/2, 535);
+    g.font = F.mono(28); g.fillStyle = COL.paper;
+    g.fillText('NOV 8, 2022 · CUSTOMER FUNDS LOCKED', W/2, 625);
+  }
+  // 14. 39..42s: Balance Sheet Hole ($9B vs $900M)
+  else if (t < 42.0) {
+    const p = step01(39.1, 40.8, t);
+    g.textAlign = 'center'; g.font = F.mono(26); g.fillStyle = COL.muted;
+    g.fillText('THE $8 BILLION HOLE', W/2, 180);
+    // Liabilities bar
+    g.fillStyle = COL.red; g.fillRect(460, 820 - 500 * p, 320, 500 * p);
+    g.font = F.disp(76); g.fillStyle = COL.white; g.fillText('$9.0B', 620, 820 - 500 * p - 24);
+    g.font = F.mono(24); g.fillText('LIABILITIES', 620, 870);
+    // Liquid assets bar
+    g.fillStyle = COL.cyan; g.fillRect(1140, 820 - 55 * p, 320, 55 * p);
+    g.font = F.disp(76); g.fillStyle = COL.white; g.fillText('$0.9B', 1300, 820 - 55 * p - 24);
+    g.font = F.mono(24); g.fillText('LIQUID ASSETS', 1300, 870);
+  }
+  // 15. 42..45s: Chapter 11 Bankruptcy Stamp
+  else if (t < 45.0) {
+    dossierCard(410, 190, 1100, 700, -0.01, 'U.S. BANKRUPTCY COURT // DELAWARE');
+    g.fillStyle = COL.ink; g.textAlign = 'left';
+    g.font = F.mono(28); g.fillText('CASE: FTX TRADING LTD. (CHAPTER 11)', 480, 330);
+    g.fillText('FILED: NOVEMBER 11, 2022', 480, 385);
+    g.fillText('CEO RESIGNED: SAM BANKMAN-FRIED', 480, 440);
+    stamp('BANKRUPT', W/2, 650, -0.1, step01(42.1, 42.6, t));
+  }
+  // 16. 45..48s: 1,000,000+ Creditors dot grid
+  else if (t < 48.0) {
+    const p = step01(45.1, 47.0, t);
+    const R = mulberry(11);
+    for (let y = 260; y < 840; y += 36) {
+      for (let x = 220; x < 1700; x += 36) {
+        const hit = R() < p;
+        g.fillStyle = hit ? COL.red : 'rgba(255,255,255,0.12)';
+        g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill();
+      }
+    }
+    g.fillStyle = 'rgba(15,17,21,0.88)'; g.fillRect(460, 420, 1000, 220);
+    g.textAlign = 'center';
+    g.font = F.disp(110); g.fillStyle = COL.white;
+    g.fillText('1,000,000+ CREDITORS', W/2, 540);
+    g.font = F.mono(24); g.fillStyle = COL.amber;
+    g.fillText('CUSTOMERS & INVESTORS LOCKED OUT', W/2, 600);
+  }
+  // 17. 48..51.5s: 7 Fraud Counts checklist
+  else if (t < 51.5) {
+    const counts = [
+      'WIRE FRAUD ON FTX CUSTOMERS',
+      'WIRE FRAUD ON ALAMEDA LENDERS',
+      'CONSPIRACY TO COMMIT COMMODITIES FRAUD',
+      'CONSPIRACY TO COMMIT SECURITIES FRAUD',
+      'CONSPIRACY TO COMMIT MONEY LAUNDERING',
+      'CAMPAIGN FINANCE CONSPIRACY',
+      'CONSPIRACY TO DEFRAUD THE U.S.',
+    ];
+    g.textAlign = 'left'; g.font = F.mono(26); g.fillStyle = COL.amber;
+    g.fillText('SDNY FEDERAL INDICTMENT · 7/7 GUILTY', 340, 190);
+    for (let i = 0; i < counts.length; i++) {
+      const on = step01(48.1 + i * 0.35, 48.35 + i * 0.35, t);
+      const y = 275 + i * 86;
+      g.strokeStyle = on > 0.5 ? COL.red : COL.muted; g.lineWidth = 3;
+      g.strokeRect(340, y - 30, 36, 36);
+      if (on > 0.5) {
+        g.fillStyle = COL.red; g.fillRect(346, y - 24, 24, 24);
+      }
+      g.font = F.sans(42); g.fillStyle = on > 0.5 ? COL.white : COL.muted;
+      g.fillText(counts[i], 405, y);
+    }
+  }
+  // 18. 51.5..55.0s: Verdict 25 YEARS
+  else if (t < 55.0) {
+    g.textAlign = 'center';
+    g.font = F.mono(28); g.fillStyle = COL.red;
+    g.fillText('MARCH 28, 2024 · SENTENCING', W/2, 310);
+    g.font = F.disp(220); g.fillStyle = COL.white;
+    g.fillText('25 YEARS', W/2, 540);
+    g.font = F.mono(34); g.fillStyle = COL.amber;
+    g.fillText('$11.0 BILLION FORFEITURE ORDERED', W/2, 650);
+  }
+  // 19. 55.0..60.0s: $32B struck through -> $0
+  else {
+    const slash = step01(55.2, 56.2, t);
+    const fadeOut = 1 - step01(58.8, 60.0, t);
+    g.globalAlpha = fadeOut;
+    g.textAlign = 'center';
+    g.font = F.disp(180); g.fillStyle = COL.muted;
+    g.fillText('$32,000,000,000', W/2, 480);
+    if (slash > 0) {
+      g.strokeStyle = COL.red; g.lineWidth = 18;
+      g.beginPath(); g.moveTo(380, 430); g.lineTo(lerp(380, 1540, slash), 430); g.stroke();
+    }
+    if (slash > 0.8) {
+      g.font = F.mono(32); g.fillStyle = COL.white;
+      g.fillText('FTX · 2019–2022', W/2, 640);
+    }
+  }
+
+  g.restore();
+};
+
+window.TEXTS = (t) => {
+  const out = [];
+  if (t >= 0.0 && t < 3.0) out.push({ id: 'hook', text: 'WIPED OUT IN 8 DAYS', x0: 600, y0: 580, x1: 1320, y1: 680 });
+  if (t >= 18.5 && t < 21.0) out.push({ id: 'flow', text: '$8,000,000,000', x0: 660, y0: 410, x1: 1260, y1: 500 });
+  if (t >= 52.0 && t < 55.0) out.push({ id: 'sent', text: '25 YEARS', x0: 600, y0: 360, x1: 1320, y1: 560 });
+  return out;
+};
+
+window.READY = true;
+</script>
+</body>
+</html>
